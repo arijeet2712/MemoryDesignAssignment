@@ -44,3 +44,9 @@ typings
 /loop-linux
 .clang-format
 /fp-bench
+#/results
+/unrolled-riscv
+/vector-avx
+/vector-rvv-riscv
+/vector-scalar
+/vector-scalar-riscv
