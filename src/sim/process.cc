@@ -56,6 +56,7 @@
 #include "base/loader/symtab.hh"
 #include "base/statistics.hh"
 #include "cpu/thread_context.hh"
+#include "kern/linux/linux.hh"
 #include "mem/page_table.hh"
 #include "mem/se_translating_port_proxy.hh"
 #include "params/Process.hh"
@@ -169,95 +170,83 @@ void
 Process::clone(ThreadContext *otc, ThreadContext *ntc,
                Process *np, RegVal flags)
 {
-#ifndef CLONE_VM
-#define CLONE_VM 0
-#endif
-#ifndef CLONE_FILES
-#define CLONE_FILES 0
-#endif
-#ifndef CLONE_THREAD
-#define CLONE_THREAD 0
-#endif
-#ifndef CLONE_VFORK
-#define CLONE_VFORK 0
-#endif
-    if (CLONE_VM & flags) {
-        /**
-         * Share the process memory address space between the new process
-         * and the old process. Changes in one will be visible in the other
-         * due to the pointer use.
-         */
-        delete np->pTable;
-        np->pTable = pTable;
+  if (Linux::TGT_CLONE_VM & flags) {
+    /**
+     * Share the process memory address space between the new process
+     * and the old process. Changes in one will be visible in the other
+     * due to the pointer use.
+     */
+    delete np->pTable;
+    np->pTable = pTable;
 
-        np->memState = memState;
-    } else {
-        /**
-         * Duplicate the process memory address space. The state needs to be
-         * copied over (rather than using pointers to share everything).
-         */
-        typedef std::vector<std::pair<Addr,Addr>> MapVec;
-        MapVec mappings;
-        pTable->getMappings(&mappings);
+    np->memState = memState;
+  } else {
+    /**
+     * Duplicate the process memory address space. The state needs to be
+     * copied over (rather than using pointers to share everything).
+     */
+    typedef std::vector<std::pair<Addr, Addr>> MapVec;
+    MapVec mappings;
+    pTable->getMappings(&mappings);
 
-        for (auto map : mappings) {
-            Addr paddr, vaddr = map.first;
-            bool alloc_page = !(np->pTable->translate(vaddr, paddr));
-            np->replicatePage(vaddr, paddr, otc, ntc, alloc_page);
-        }
-
-        *np->memState = *memState;
+    for (auto map : mappings) {
+      Addr paddr, vaddr = map.first;
+      bool alloc_page = !(np->pTable->translate(vaddr, paddr));
+      np->replicatePage(vaddr, paddr, otc, ntc, alloc_page);
     }
 
-    if (CLONE_FILES & flags) {
-        /**
-         * The parent and child file descriptors are shared because the
-         * two FDArray pointers are pointing to the same FDArray. Opening
-         * and closing file descriptors will be visible to both processes.
-         */
-        np->fds = fds;
-    } else {
-        /**
-         * Copy the file descriptors from the old process into the new
-         * child process. The file descriptors entry can be opened and
-         * closed independently of the other process being considered. The
-         * host file descriptors are also dup'd so that the flags for the
-         * host file descriptor is independent of the other process.
-         */
-        std::shared_ptr<FDArray> nfds = np->fds;
-        for (int tgt_fd = 0; tgt_fd < fds->getSize(); tgt_fd++) {
-            std::shared_ptr<FDEntry> this_fde = (*fds)[tgt_fd];
-            if (!this_fde) {
-                nfds->setFDEntry(tgt_fd, nullptr);
-                continue;
-            }
-            nfds->setFDEntry(tgt_fd, this_fde->clone());
+    *np->memState = *memState;
+  }
 
-            auto this_hbfd = std::dynamic_pointer_cast<HBFDEntry>(this_fde);
-            if (!this_hbfd)
-                continue;
+  if (Linux::TGT_CLONE_FILES & flags) {
+    /**
+     * The parent and child file descriptors are shared because the
+     * two FDArray pointers are pointing to the same FDArray. Opening
+     * and closing file descriptors will be visible to both processes.
+     */
+    np->fds = fds;
+  } else {
+    /**
+     * Copy the file descriptors from the old process into the new
+     * child process. The file descriptors entry can be opened and
+     * closed independently of the other process being considered. The
+     * host file descriptors are also dup'd so that the flags for the
+     * host file descriptor is independent of the other process.
+     */
+    std::shared_ptr<FDArray> nfds = np->fds;
+    for (int tgt_fd = 0; tgt_fd < fds->getSize(); tgt_fd++) {
+      std::shared_ptr<FDEntry> this_fde = (*fds)[tgt_fd];
+      if (!this_fde) {
+        nfds->setFDEntry(tgt_fd, nullptr);
+        continue;
+      }
+      nfds->setFDEntry(tgt_fd, this_fde->clone());
 
-            int this_sim_fd = this_hbfd->getSimFD();
-            if (this_sim_fd <= 2)
-                continue;
+      auto this_hbfd = std::dynamic_pointer_cast<HBFDEntry>(this_fde);
+      if (!this_hbfd)
+        continue;
 
-            int np_sim_fd = dup(this_sim_fd);
-            assert(np_sim_fd != -1);
+      int this_sim_fd = this_hbfd->getSimFD();
+      if (this_sim_fd <= 2)
+        continue;
 
-            auto nhbfd = std::dynamic_pointer_cast<HBFDEntry>((*nfds)[tgt_fd]);
-            nhbfd->setSimFD(np_sim_fd);
-        }
+      int np_sim_fd = dup(this_sim_fd);
+      assert(np_sim_fd != -1);
+
+      auto nhbfd = std::dynamic_pointer_cast<HBFDEntry>((*nfds)[tgt_fd]);
+      nhbfd->setSimFD(np_sim_fd);
     }
+  }
 
-    if (CLONE_THREAD & flags) {
-        np->_tgid = _tgid;
-        delete np->exitGroup;
-        np->exitGroup = exitGroup;
-    }
+  if (Linux::TGT_CLONE_THREAD & flags) {
+    np->_tgid = _tgid;
+    delete np->exitGroup;
+    np->exitGroup = exitGroup;
+  }
 
-    if (CLONE_VFORK & flags) {
-        np->vforkContexts.push_back(otc->contextId());
-    }
+  if (Linux::TGT_CLONE_VFORK & flags) {
+    np->vforkContexts.push_back(otc->contextId());
+  }
 
     np->argv.insert(np->argv.end(), argv.begin(), argv.end());
     np->envp.insert(np->envp.end(), envp.begin(), envp.end());

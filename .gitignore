@@ -50,3 +50,5 @@ typings
 /vector-rvv-riscv
 /vector-scalar
 /vector-scalar-riscv
+/daxpy-pthread-riscv
+/daxpy-pthreadthsand-riscv
